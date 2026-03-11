@@ -1,9 +1,9 @@
-import { Canvas } from "./canvas.js";
+import type { Canvas } from "./canvas.js";
 import type { RgbColor } from "./color.js";
 
 // 5x7 bitmap font for ASCII 32-126
 // Each character is 5 columns of 7-bit bitmaps (LSB = top row)
-const FONT: Record<string, number[]> = {
+const FONT_5X7: Record<string, number[]> = {
   " ": [0x00, 0x00, 0x00, 0x00, 0x00],
   "!": [0x00, 0x00, 0x5f, 0x00, 0x00],
   '"': [0x00, 0x07, 0x00, 0x07, 0x00],
@@ -101,9 +101,111 @@ const FONT: Record<string, number[]> = {
   "~": [0x10, 0x08, 0x08, 0x10, 0x10],
 };
 
-const CHAR_WIDTH = 5;
-const CHAR_HEIGHT = 7;
-const CHAR_SPACING = 1;
+// 3x5 compact font — uppercase + digits + common punctuation
+// Each character is 3 columns of 5-bit bitmaps (LSB = top row)
+const FONT_3X5: Record<string, number[]> = {
+  " ": [0x00, 0x00, 0x00],
+  "!": [0x00, 0x17, 0x00],
+  '"': [0x03, 0x00, 0x03],
+  "#": [0x1f, 0x0a, 0x1f],
+  $: [0x16, 0x1f, 0x0d],
+  "%": [0x19, 0x04, 0x13],
+  "'": [0x00, 0x03, 0x00],
+  "(": [0x00, 0x0e, 0x11],
+  ")": [0x11, 0x0e, 0x00],
+  "*": [0x0a, 0x04, 0x0a],
+  "+": [0x04, 0x0e, 0x04],
+  ",": [0x10, 0x08, 0x00],
+  "-": [0x04, 0x04, 0x04],
+  ".": [0x00, 0x10, 0x00],
+  "/": [0x18, 0x04, 0x03],
+  "0": [0x1f, 0x11, 0x1f],
+  "1": [0x12, 0x1f, 0x10],
+  "2": [0x1d, 0x15, 0x17],
+  "3": [0x15, 0x15, 0x1f],
+  "4": [0x07, 0x04, 0x1f],
+  "5": [0x17, 0x15, 0x1d],
+  "6": [0x1f, 0x15, 0x1d],
+  "7": [0x01, 0x01, 0x1f],
+  "8": [0x1f, 0x15, 0x1f],
+  "9": [0x17, 0x15, 0x1f],
+  ":": [0x00, 0x0a, 0x00],
+  ";": [0x10, 0x0a, 0x00],
+  "<": [0x04, 0x0a, 0x11],
+  "=": [0x0a, 0x0a, 0x0a],
+  ">": [0x11, 0x0a, 0x04],
+  "?": [0x01, 0x15, 0x03],
+  A: [0x1e, 0x05, 0x1e],
+  B: [0x1f, 0x15, 0x0a],
+  C: [0x0e, 0x11, 0x11],
+  D: [0x1f, 0x11, 0x0e],
+  E: [0x1f, 0x15, 0x11],
+  F: [0x1f, 0x05, 0x01],
+  G: [0x0e, 0x11, 0x1d],
+  H: [0x1f, 0x04, 0x1f],
+  I: [0x11, 0x1f, 0x11],
+  J: [0x08, 0x10, 0x0f],
+  K: [0x1f, 0x04, 0x1b],
+  L: [0x1f, 0x10, 0x10],
+  M: [0x1f, 0x02, 0x1f],
+  N: [0x1f, 0x06, 0x1f],
+  O: [0x0e, 0x11, 0x0e],
+  P: [0x1f, 0x05, 0x02],
+  Q: [0x0e, 0x19, 0x1e],
+  R: [0x1f, 0x05, 0x1a],
+  S: [0x12, 0x15, 0x09],
+  T: [0x01, 0x1f, 0x01],
+  U: [0x1f, 0x10, 0x1f],
+  V: [0x0f, 0x10, 0x0f],
+  W: [0x1f, 0x08, 0x1f],
+  X: [0x1b, 0x04, 0x1b],
+  Y: [0x03, 0x1c, 0x03],
+  Z: [0x19, 0x15, 0x13],
+  "[": [0x00, 0x1f, 0x11],
+  "\\": [0x03, 0x04, 0x18],
+  "]": [0x11, 0x1f, 0x00],
+  "^": [0x02, 0x01, 0x02],
+  _: [0x10, 0x10, 0x10],
+};
+
+interface FontInfo {
+  glyphs: Record<string, number[]>;
+  charWidth: number;
+  charHeight: number;
+  spacing: number;
+  lineHeight: number;
+}
+
+const FONTS: Record<FontName, FontInfo> = {
+  "5x7": {
+    glyphs: FONT_5X7,
+    charWidth: 5,
+    charHeight: 7,
+    spacing: 1,
+    lineHeight: 9,
+  },
+  "3x5": {
+    glyphs: FONT_3X5,
+    charWidth: 3,
+    charHeight: 5,
+    spacing: 1,
+    lineHeight: 7,
+  },
+};
+
+export type FontName = "5x7" | "3x5";
+export type TextAlign = "left" | "center" | "right";
+
+function getFont(name?: FontName): FontInfo {
+  return FONTS[name ?? "5x7"];
+}
+
+function resolveChar(ch: string, font: FontInfo): number[] {
+  // Try exact match, then uppercase (for 3x5 which only has uppercase)
+  return (
+    font.glyphs[ch] ?? font.glyphs[ch.toUpperCase()] ?? font.glyphs["?"] ?? []
+  );
+}
 
 export function drawText(
   canvas: Canvas,
@@ -111,22 +213,139 @@ export function drawText(
   y: number,
   text: string,
   color: RgbColor,
+  font?: FontName,
 ): void {
+  const f = getFont(font);
   let cx = x;
   for (const ch of text) {
-    const glyph = FONT[ch] ?? FONT["?"];
-    for (let col = 0; col < CHAR_WIDTH; col++) {
-      const bits = glyph[col];
-      for (let row = 0; row < CHAR_HEIGHT; row++) {
+    const glyph = resolveChar(ch, f);
+    for (let col = 0; col < f.charWidth; col++) {
+      const bits = glyph[col] ?? 0;
+      for (let row = 0; row < f.charHeight; row++) {
         if (bits & (1 << row)) {
           canvas.setPixel(cx + col, y + row, color);
         }
       }
     }
-    cx += CHAR_WIDTH + CHAR_SPACING;
+    cx += f.charWidth + f.spacing;
   }
 }
 
-export function measureText(text: string): number {
-  return text.length * (CHAR_WIDTH + CHAR_SPACING) - CHAR_SPACING;
+export function measureText(text: string, font?: FontName): number {
+  if (text.length === 0) return 0;
+  const f = getFont(font);
+  return text.length * (f.charWidth + f.spacing) - f.spacing;
+}
+
+export function wrapText(
+  text: string,
+  maxWidth = 32,
+  font?: FontName,
+): string[] {
+  const f = getFont(font);
+  const maxChars = Math.floor(
+    (maxWidth + f.spacing) / (f.charWidth + f.spacing),
+  );
+  const words = text.split(" ");
+  const lines: string[] = [];
+  let current = "";
+
+  for (const word of words) {
+    if (word.length > maxChars) {
+      if (current) {
+        lines.push(current);
+        current = "";
+      }
+      for (let i = 0; i < word.length; i += maxChars) {
+        lines.push(word.slice(i, i + maxChars));
+      }
+      continue;
+    }
+
+    const test = current ? `${current} ${word}` : word;
+    if (test.length > maxChars) {
+      lines.push(current);
+      current = word;
+    } else {
+      current = test;
+    }
+  }
+  if (current) lines.push(current);
+  return lines.length > 0 ? lines : [""];
+}
+
+export function drawTextWrapped(
+  canvas: Canvas,
+  x: number,
+  y: number,
+  text: string,
+  color: RgbColor,
+  options: {
+    maxWidth?: number;
+    lineHeight?: number;
+    align?: TextAlign;
+    font?: FontName;
+  } = {},
+): void {
+  const font = options.font;
+  const f = getFont(font);
+  const maxWidth = options.maxWidth ?? 32;
+  const lineHeight = options.lineHeight ?? f.lineHeight;
+  const align = options.align ?? "left";
+  const lines = wrapText(text, maxWidth, font);
+
+  for (let i = 0; i < lines.length; i++) {
+    const lineWidth = measureText(lines[i], font);
+    let lx = x;
+    if (align === "center") lx = Math.floor((maxWidth - lineWidth) / 2);
+    else if (align === "right") lx = maxWidth - lineWidth;
+    drawText(
+      canvas,
+      Math.max(0, lx),
+      y + i * lineHeight,
+      lines[i],
+      color,
+      font,
+    );
+  }
+}
+
+export function drawTextFit(
+  canvas: Canvas,
+  text: string,
+  color: RgbColor,
+  options: {
+    background?: RgbColor;
+    align?: TextAlign;
+    padding?: number;
+    font?: FontName;
+  } = {},
+): void {
+  const padding = options.padding ?? 1;
+  const align = options.align ?? "center";
+  const font = options.font;
+  const f = getFont(font);
+  const maxWidth = 32 - padding * 2;
+
+  if (options.background) canvas.fill(options.background);
+
+  const lines = wrapText(text, maxWidth, font);
+  const totalHeight =
+    lines.length * f.lineHeight - (f.lineHeight - f.charHeight);
+  const startY = Math.max(padding, Math.floor((32 - totalHeight) / 2));
+
+  for (let i = 0; i < lines.length; i++) {
+    const lineWidth = measureText(lines[i], font);
+    let lx = padding;
+    if (align === "center") lx = Math.floor((32 - lineWidth) / 2);
+    else if (align === "right") lx = 32 - padding - lineWidth;
+    drawText(
+      canvas,
+      Math.max(0, lx),
+      startY + i * f.lineHeight,
+      lines[i],
+      color,
+      font,
+    );
+  }
 }

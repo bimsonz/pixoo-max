@@ -1,6 +1,6 @@
-import { Canvas, SIZE } from "./canvas.js";
-import { colorKey } from "./color.js";
+import { type Canvas, SIZE } from "./canvas.js";
 import type { RgbColor } from "./color.js";
+import { colorKey } from "./color.js";
 
 export function encodeStaticFrame(canvas: Canvas, timecode = 0): number[] {
   // Build color palette
@@ -35,7 +35,7 @@ export function encodeStaticFrame(canvas: Canvas, timecode = 0): number[] {
       canvas.pixels[o + 1],
       canvas.pixels[o + 2],
     ]);
-    const idx = paletteMap.get(key)!;
+    const idx = paletteMap.get(key) ?? 0;
     // Push bits LSB first
     for (let b = 0; b < bitsPerPixel; b++) {
       pixelBits.push((idx >> b) & 1);
@@ -62,10 +62,7 @@ export function encodeStaticFrame(canvas: Canvas, timecode = 0): number[] {
   // [0xAA, frameSizeLo, frameSizeHi, timecodeLo, timecodeHi,
   //  0x03 (palette type for 32x32), colorCountLo, colorCountHi,
   //  ...paletteBytes, ...pixelBytes]
-  const innerData = [
-    ...paletteBytes,
-    ...pixelBytes,
-  ];
+  const innerData = [...paletteBytes, ...pixelBytes];
 
   const frameSize =
     3 + // timecode(2) + paletteType(1)

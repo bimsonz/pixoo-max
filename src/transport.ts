@@ -1,8 +1,8 @@
 import { execSync, spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { resolve, dirname } from "node:path";
-import { fileURLToPath } from "node:url";
 import * as net from "node:net";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const STATUS_FILE = "/tmp/pixoo-bridge-status";
@@ -107,25 +107,28 @@ export class BluetoothTransport {
     this.socket = new net.Socket();
 
     await new Promise<void>((resolve, reject) => {
-      this.socket!.connect(SOCKET_PATH, () => {
+      this.socket?.connect(SOCKET_PATH, () => {
         resolve();
       });
-      this.socket!.on("error", (err) => {
+      this.socket?.on("error", (err) => {
         reject(new Error(`Socket connect failed: ${err.message}`));
       });
     });
 
     // Wait for READY message
     await new Promise<void>((resolve, reject) => {
-      const timeout = setTimeout(() => reject(new Error("No READY from bridge")), 5000);
+      const timeout = setTimeout(
+        () => reject(new Error("No READY from bridge")),
+        5000,
+      );
       const onData = (data: Buffer) => {
         if (data.toString().includes("READY")) {
           clearTimeout(timeout);
-          this.socket!.removeListener("data", onData);
+          this.socket?.removeListener("data", onData);
           resolve();
         }
       };
-      this.socket!.on("data", onData);
+      this.socket?.on("data", onData);
     });
 
     // Set up data forwarding
@@ -147,7 +150,7 @@ export class BluetoothTransport {
   async send(frame: Buffer): Promise<void> {
     if (!this.socket || !this._connected) throw new Error("Not connected");
     return new Promise((resolve, reject) => {
-      this.socket!.write(frame, (err) => {
+      this.socket?.write(frame, (err) => {
         if (err) reject(err);
         else resolve();
       });

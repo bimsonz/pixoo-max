@@ -1,9 +1,10 @@
-import { BluetoothTransport } from "./transport.js";
+import type { Animation } from "./animation.js";
 import { Canvas } from "./canvas.js";
-import { encodeStaticImagePayload, encodeAnimationPayload } from "./encoder.js";
-import { loadImage, loadGif } from "./image-loader.js";
-import { drawText, measureText } from "./font.js";
 import type { RgbColor } from "./color.js";
+import { encodeAnimationPayload, encodeStaticImagePayload } from "./encoder.js";
+import { drawTextFit, type FontName, type TextAlign } from "./font.js";
+import { loadGif, loadImage } from "./image-loader.js";
+import { BluetoothTransport } from "./transport.js";
 
 const CMD_BRIGHTNESS = 0x74;
 const CMD_IMAGE = 0x44;
@@ -65,16 +66,23 @@ export class PixooMax {
     text: string,
     color: RgbColor,
     bgColor?: RgbColor,
+    options?: { align?: TextAlign; font?: FontName },
   ): Promise<void> {
     const canvas = new Canvas();
-    if (bgColor) canvas.fill(bgColor);
-
-    const textWidth = measureText(text);
-    const x = Math.max(0, Math.floor((32 - textWidth) / 2));
-    const y = Math.max(0, Math.floor((32 - 7) / 2));
-    drawText(canvas, x, y, text, color);
-
+    drawTextFit(canvas, text, color, {
+      background: bgColor,
+      align: options?.align ?? "center",
+      font: options?.font,
+    });
     await this.sendCanvas(canvas);
+  }
+
+  async sendAnimation(animation: Animation): Promise<void> {
+    const frames = animation.getFrames();
+    const chunks = encodeAnimationPayload(frames, animation.speed);
+    for (const chunk of chunks) {
+      await this.transport.sendCommand(CMD_ANIMATION, chunk);
+    }
   }
 
   async sendGif(path: string, speed?: number): Promise<void> {

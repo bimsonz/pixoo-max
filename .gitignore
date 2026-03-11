@@ -4,3 +4,7 @@ dist/
 .env
 bridge.log
 *-output.txt
+BLEScanner.app/
+PixooBT.app/
+PixooTest.app/
+bt-connect

@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 import { Command } from "commander";
-import { PixooMax } from "./pixoo.js";
-import { Color, parseHexColor } from "./color.js";
 import type { RgbColor } from "./color.js";
+import { Color, parseHexColor } from "./color.js";
+import { PixooMax } from "./pixoo.js";
 
 const DEFAULT_ADDRESS = "11:75:58:18:BA:81";
 
@@ -104,7 +104,7 @@ program
   .action(async (r: string, g: string, b: string) => {
     const opts = program.opts();
     await withPixoo(opts, async (pixoo) => {
-      await pixoo.setColor(parseInt(r), parseInt(g), parseInt(b));
+      await pixoo.setColor(parseInt(r, 10), parseInt(g, 10), parseInt(b, 10));
       console.log(`Color set to (${r}, ${g}, ${b})`);
     });
   });
