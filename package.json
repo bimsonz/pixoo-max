@@ -1,0 +1,39 @@
+{
+  "name": "pixoo-max",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Control a Divoom Pixoo Max 32x32 LED display via Bluetooth",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "bin": {
+    "pixoo": "dist/cli.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "dev": "tsx src/server.ts",
+    "start": "tsx src/server.ts",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "dependencies": {
+    "@hono/node-server": "^1.19.11",
+    "commander": "^14.0.0",
+    "hono": "^4.12.7",
+    "sharp": "^0.34.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "tsx": "^4.0.0",
+    "typescript": "^5.7.0",
+    "vitest": "^3.0.0"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "bluetooth-serial-port",
+      "sharp",
+      "esbuild",
+      "@abandonware/noble",
+      "@abandonware/bluetooth-hci-socket"
+    ]
+  }
+}

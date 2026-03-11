@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key>
+    <string>com.pixoo.btconnector</string>
+    <key>CFBundleName</key>
+    <string>BTConnector</string>
+    <key>CFBundleExecutable</key>
+    <string>BTConnector</string>
+    <key>CFBundleVersion</key>
+    <string>1.0</string>
+    <key>NSBluetoothAlwaysUsageDescription</key>
+    <string>BTConnector needs Bluetooth to connect to your Pixoo Max</string>
+</dict>
+</plist>
