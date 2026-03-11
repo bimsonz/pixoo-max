@@ -38,7 +38,7 @@ export class BluetoothTransport {
 
   constructor(address: string) {
     this.address = address;
-    this.bridgeAppPath = resolve(__dirname, "..", "PixooBT.app");
+    this.bridgeAppPath = resolve(__dirname, "..", "PixooBridge.app");
   }
 
   private async ensureBridgeRunning(): Promise<void> {

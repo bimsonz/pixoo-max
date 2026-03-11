@@ -1,14 +1,32 @@
 import Foundation
 import IOBluetooth
 
-// Hybrid bridge: tries RFCOMM first, falls back to serial port.
-// When pairing happens during ACL, macOS creates the serial port driver
-// which blocks RFCOMM. In that case, use the serial port from this process.
+// RFCOMM-only bridge for Pixoo Max.
+// Unpairs device to clear serial port driver, then opens RFCOMM directly.
+// Serves a Unix socket for Node.js — dumb pipe, just forwards bytes.
 
 let socketPath = "/tmp/pixoo-bridge.sock"
 let serialPath = "/dev/cu.Pixoo-Max"
 let statusFile = "/tmp/pixoo-bridge-status"
 let address = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "11:75:58:18:BA:81"
+
+// Find blueutil
+let bleutilPath: String = {
+    for path in ["/opt/homebrew/bin/blueutil", "/usr/local/bin/blueutil"] {
+        if FileManager.default.fileExists(atPath: path) { return path }
+    }
+    // Try which
+    let task = Process()
+    task.executableURL = URL(fileURLWithPath: "/usr/bin/which")
+    task.arguments = ["blueutil"]
+    let pipe = Pipe()
+    task.standardOutput = pipe
+    try? task.run()
+    task.waitUntilExit()
+    let out = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    if !out.isEmpty { return out }
+    return "/opt/homebrew/bin/blueutil" // fallback
+}()
 
 func log(_ msg: String) {
     let line = "[\(Date())] \(msg)"
@@ -27,21 +45,17 @@ func writeStatus(_ status: String) {
     try? status.write(toFile: statusFile, atomically: true, encoding: .utf8)
 }
 
-enum DataChannel {
-    case rfcomm(IOBluetoothRFCOMMChannel)
-    case serial(Int32)
-}
-
 class Bridge: NSObject, IOBluetoothRFCOMMChannelDelegate {
-    var dataChannel: DataChannel?
+    var rfcommChannel: IOBluetoothRFCOMMChannel?
     var device: IOBluetoothDevice?
     var serverFd: Int32 = -1
     var clientFd: Int32 = -1
+    var rfcommReady = false
 
     func start() {
         writeStatus("STARTING")
 
-        // Step 1: Create Unix socket
+        // Step 1: Create Unix socket FIRST (so Node.js can connect and wait)
         unlink(socketPath)
         serverFd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard serverFd >= 0 else {
@@ -76,113 +90,94 @@ class Bridge: NSObject, IOBluetoothRFCOMMChannelDelegate {
         listen(serverFd, 1)
         log("Socket listening at \(socketPath)")
 
-        // Step 2: ACL connection
-        log("ACL connection...")
-        guard let dev = IOBluetoothDevice(addressString: address) else {
-            log("Cannot create device handle")
-            writeStatus("ERROR: no device")
-            exit(1)
-        }
-        device = dev
+        // Step 2: Connect to device via RFCOMM (with retries)
+        connectWithRetry(maxAttempts: 3)
 
-        let aclResult = dev.openConnection(nil, withPageTimeout: 15000, authenticationRequired: false)
-        log("ACL result: \(aclResult)")
-        Thread.sleep(forTimeInterval: 3)
-
-        guard dev.isConnected() else {
-            log("ACL failed")
-            writeStatus("ERROR: ACL failed")
-            exit(1)
-        }
-        log("ACL connected")
-
-        // Step 3: Try RFCOMM first
-        log("Trying RFCOMM channel 1...")
-        var channel: IOBluetoothRFCOMMChannel?
-        let rfResult = dev.openRFCOMMChannelSync(&channel, withChannelID: 1, delegate: self)
-
-        if rfResult == 0, let ch = channel {
-            log("RFCOMM channel open!")
-            dataChannel = .rfcomm(ch)
-        } else {
-            log("RFCOMM failed (\(rfResult)), trying serial port...")
-
-            // Pairing likely happened → serial port should exist
-            Thread.sleep(forTimeInterval: 1)
-            let serialFd = Darwin.open(serialPath, O_RDWR | O_NOCTTY | O_NONBLOCK)
-            guard serialFd >= 0 else {
-                log("Serial open also failed: errno=\(errno)")
-                writeStatus("ERROR: no channel available")
-                exit(1)
-            }
-
-            // Configure serial port
-            var options = termios()
-            tcgetattr(serialFd, &options)
-            cfsetispeed(&options, speed_t(B115200))
-            cfsetospeed(&options, speed_t(B115200))
-            options.c_cflag |= UInt(CS8 | CLOCAL | CREAD)
-            options.c_cflag &= ~UInt(PARENB | CSTOPB)
-            options.c_lflag &= ~UInt(ICANON | ECHO | ECHOE | ISIG)
-            options.c_oflag &= ~UInt(OPOST)
-            options.c_iflag &= ~UInt(IXON | IXOFF | IXANY)
-            tcsetattr(serialFd, TCSANOW, &options)
-
-            var flags = fcntl(serialFd, F_GETFL, 0)
-            flags &= ~O_NONBLOCK
-            _ = fcntl(serialFd, F_SETFL, flags)
-
-            log("Serial port opened")
-            dataChannel = .serial(serialFd)
-
-            // Serial read loop (forward device responses to client)
-            DispatchQueue.global(qos: .default).async { [weak self] in
-                self?.serialReadLoop(serialFd)
-            }
-        }
-
-        Thread.sleep(forTimeInterval: 1)
-        writeStatus("CONNECTED")
-
-        // Accept client connections
-        acceptLoop()
-    }
-
-    func serialReadLoop(_ fd: Int32) {
-        var buf = [UInt8](repeating: 0, count: 4096)
-        let flags = fcntl(fd, F_GETFL, 0)
-        _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
-
-        while true {
-            let n = Darwin.read(fd, &buf, buf.count)
-            if n > 0 && clientFd >= 0 {
-                _ = Darwin.write(clientFd, buf, n)
-            }
-            Thread.sleep(forTimeInterval: 0.01)
+        // Step 3: Accept client connections (on background thread so main RunLoop stays alive)
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            self?.acceptLoop()
         }
     }
 
-    func writeToDevice(_ data: UnsafePointer<UInt8>, length: Int) {
-        guard let channel = dataChannel else { return }
+    func connectWithRetry(maxAttempts: Int = 3) {
+        for attempt in 1...maxAttempts {
+            log("Connection attempt \(attempt)/\(maxAttempts)")
 
-        switch channel {
-        case .rfcomm(let ch):
-            var buf = Array(UnsafeBufferPointer(start: data, count: length))
-            let wr = ch.writeSync(&buf, length: UInt16(length))
-            if wr != 0 {
-                log("RFCOMM write error: \(wr)")
+            // Unpair to clear serial port driver
+            log("Unpairing device...")
+            let task = Process()
+            task.executableURL = URL(fileURLWithPath: bleutilPath)
+            task.arguments = ["--unpair", address]
+            try? task.run()
+            task.waitUntilExit()
+            log("Unpair exit: \(task.terminationStatus)")
+
+            // Wait for serial port to disappear
+            Thread.sleep(forTimeInterval: 2)
+
+            // Verify serial port is gone
+            if FileManager.default.fileExists(atPath: serialPath) {
+                log("Serial port still exists after unpair, retrying...")
+                Thread.sleep(forTimeInterval: Double(attempt) * 2.0)
+                continue
             }
-        case .serial(let fd):
-            var written = 0
-            while written < length {
-                let w = Darwin.write(fd, data + written, length - written)
-                if w <= 0 {
-                    log("Serial write error: errno=\(errno)")
-                    break
-                }
-                written += w
+
+            // Fresh device handle
+            guard let dev = IOBluetoothDevice(addressString: address) else {
+                log("Cannot create device handle")
+                continue
             }
+
+            // ACL connect
+            log("ACL connection...")
+            let aclResult = dev.openConnection(nil, withPageTimeout: 15000, authenticationRequired: false)
+            log("ACL result: \(aclResult)")
+            Thread.sleep(forTimeInterval: 2)
+
+            guard dev.isConnected() else {
+                log("ACL failed")
+                continue
+            }
+            log("ACL connected")
+
+            // SDP query (required for IOBluetooth to set up RFCOMM)
+            log("SDP query...")
+            dev.performSDPQuery(nil)
+            Thread.sleep(forTimeInterval: 3)
+
+            // Check if serial port appeared during ACL/SDP (pairing race)
+            if FileManager.default.fileExists(atPath: serialPath) {
+                log("Serial port appeared during connection, retrying...")
+                dev.closeConnection()
+                Thread.sleep(forTimeInterval: Double(attempt) * 2.0)
+                continue
+            }
+
+            // Open RFCOMM channel 1
+            log("Opening RFCOMM channel 1...")
+            var channel: IOBluetoothRFCOMMChannel?
+            let rfResult = dev.openRFCOMMChannelSync(&channel, withChannelID: 1, delegate: self)
+            log("RFCOMM result: \(rfResult)")
+
+            if rfResult == 0, let ch = channel {
+                log("RFCOMM channel open!")
+                rfcommChannel = ch
+                device = dev
+                rfcommReady = true
+                Thread.sleep(forTimeInterval: 1)
+                writeStatus("CONNECTED")
+                return // Success!
+            }
+
+            log("RFCOMM failed, will retry...")
+            dev.closeConnection()
+            Thread.sleep(forTimeInterval: Double(attempt) * 2.0)
         }
+
+        // All attempts failed
+        log("All \(maxAttempts) connection attempts failed")
+        writeStatus("ERROR: all connection attempts failed")
+        exit(1)
     }
 
     func acceptLoop() {
@@ -202,16 +197,28 @@ class Bridge: NSObject, IOBluetoothRFCOMMChannelDelegate {
             if clientFd >= 0 { Darwin.close(clientFd) }
             clientFd = fd
 
-            "READY\n".withCString { ptr in
-                _ = Darwin.write(fd, ptr, 6)
+            // Only send READY when RFCOMM is actually open
+            if rfcommReady {
+                "READY\n".withCString { ptr in
+                    _ = Darwin.write(fd, ptr, 6)
+                }
             }
 
+            // Read from client → forward to RFCOMM
             var buf = [UInt8](repeating: 0, count: 4096)
             while true {
                 let n = Darwin.read(fd, &buf, buf.count)
                 if n <= 0 { break }
-                buf.withUnsafeBufferPointer { ptr in
-                    writeToDevice(ptr.baseAddress!, length: n)
+
+                guard let channel = rfcommChannel else {
+                    log("No RFCOMM channel")
+                    break
+                }
+
+                var data = Array(buf[0..<n])
+                let wr = channel.writeSync(&data, length: UInt16(n))
+                if wr != 0 {
+                    log("RFCOMM write error: \(wr)")
                 }
             }
 
@@ -221,7 +228,7 @@ class Bridge: NSObject, IOBluetoothRFCOMMChannelDelegate {
         }
     }
 
-    // RFCOMM delegate
+    // RFCOMM delegate: device → client
     func rfcommChannelData(_ rfcommChannel: IOBluetoothRFCOMMChannel!, data dataPointer: UnsafeMutableRawPointer!, length dataLength: Int) {
         if clientFd >= 0 {
             _ = Darwin.write(clientFd, dataPointer, dataLength)
@@ -234,7 +241,21 @@ class Bridge: NSObject, IOBluetoothRFCOMMChannelDelegate {
 
     func rfcommChannelClosed(_ rfcommChannel: IOBluetoothRFCOMMChannel!) {
         log("RFCOMM channel closed by remote")
+        rfcommReady = false
+        self.rfcommChannel = nil
         writeStatus("ERROR: RFCOMM closed")
+
+        // Attempt reconnect
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            log("Attempting reconnect...")
+            self?.connectWithRetry(maxAttempts: 2)
+            // If reconnect succeeds, notify existing client
+            if let fd = self?.clientFd, fd >= 0 {
+                "READY\n".withCString { ptr in
+                    _ = Darwin.write(fd, ptr, 6)
+                }
+            }
+        }
     }
 }
 
@@ -251,8 +272,8 @@ signal(SIGTERM) { _ in
 
 let bridge = Bridge()
 
-DispatchQueue.global(qos: .userInitiated).async {
-    bridge.start()
-}
+// Bluetooth connection on main thread (IOBluetooth requires it),
+// accept loop runs on background thread inside start()
+bridge.start()
 
 RunLoop.main.run()
